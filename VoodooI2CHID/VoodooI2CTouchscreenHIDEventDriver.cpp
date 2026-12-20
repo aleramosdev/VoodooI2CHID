@@ -32,11 +32,9 @@ bool VoodooI2CTouchscreenHIDEventDriver::checkFingerTouch(AbsoluteTime timestamp
         return false;
     }
 
-    // The first transducer is fixed to stylus on some touchscreens
+    // Scan all finger transducers (some touchscreens like ELAN900C place active touches in any slot)
     int max_index = event.transducers ? event.transducers->getCount() : 0;
-    int limit = event.contact_count + 1;
-    if (limit > max_index) limit = max_index;
-    for (int index = 0; index < limit; index++) {
+    for (int index = 0; index < max_index; index++) {
         VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
 
         if (transducer && transducer->type == kDigitiserTransducerFinger && transducer->tip_switch.value()) {
