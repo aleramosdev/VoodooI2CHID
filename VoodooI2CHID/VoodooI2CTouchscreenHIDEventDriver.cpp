@@ -13,11 +13,11 @@
 /* Check if the first set of coordinates is within fat finger distance of the second set
  */
 static bool isCloseTo(IOFixed x, IOFixed y, IOFixed other_x, IOFixed other_y) {
-   IOFixed diff_x = x - other_x;
-   IOFixed diff_y = y - other_y;
+   SInt64 diff_x = static_cast<SInt64>(x) - static_cast<SInt64>(other_x);
+   SInt64 diff_y = static_cast<SInt64>(y) - static_cast<SInt64>(other_y);
    return  (diff_x * diff_x) +
            (diff_y * diff_y) <
-           FAT_FINGER_ZONE;
+           static_cast<SInt64>(FAT_FINGER_ZONE);
 }
 
 OSDefineMetaClassAndStructors(VoodooI2CTouchscreenHIDEventDriver, VoodooI2CMultitouchHIDEventDriver);
@@ -33,7 +33,10 @@ bool VoodooI2CTouchscreenHIDEventDriver::checkFingerTouch(AbsoluteTime timestamp
     }
 
     // The first transducer is fixed to stylus on some touchscreens
-    for (int index = 0; index < digitiser.contact_count->getValue() + 1; index++) {
+    int max_index = event.transducers ? event.transducers->getCount() : 0;
+    int limit = event.contact_count + 1;
+    if (limit > max_index) limit = max_index;
+    for (int index = 0; index < limit; index++) {
         VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
 
         if (transducer && transducer->type == kDigitiserTransducerFinger && transducer->tip_switch.value()) {
@@ -111,9 +114,14 @@ bool VoodooI2CTouchscreenHIDEventDriver::checkFingerTouch(AbsoluteTime timestamp
 }
 
 void VoodooI2CTouchscreenHIDEventDriver::getCoordinates(VoodooI2CDigitiserTransducer* transducer, IOFixed* x, IOFixed* y) {
+    if (!transducer || transducer->logical_max_x == 0 || transducer->logical_max_y == 0) {
+        *x = 0;
+        *y = 0;
+        return;
+    }
     // Convert logical coordinates to IOFixed and Scaled;
-    *x = ((transducer->coordinates.x.value() * 1.0f) / transducer->logical_max_x) * 65535;
-    *y = ((transducer->coordinates.y.value() * 1.0f) / transducer->logical_max_y) * 65535;
+    *x = static_cast<IOFixed>((static_cast<SInt64>(transducer->coordinates.x.value()) * 65535LL) / transducer->logical_max_x);
+    *y = static_cast<IOFixed>((static_cast<SInt64>(transducer->coordinates.y.value()) * 65535LL) / transducer->logical_max_y);
 
     checkRotation(x, y);
 }
@@ -144,12 +152,14 @@ bool VoodooI2CTouchscreenHIDEventDriver::checkStylus(AbsoluteTime timestamp, Voo
     for (int index = 0, count = event.transducers->getCount(); index < count; index++) {
         VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
 
-        if (transducer->type == kDigitiserTransducerStylus && transducer->in_range) {
-            VoodooI2CDigitiserStylus* stylus = (VoodooI2CDigitiserStylus*)transducer;
-            IOFixed x = ((stylus->coordinates.x.value() * 1.0f) / stylus->logical_max_x) * 65535;
-            IOFixed y = ((stylus->coordinates.y.value() * 1.0f) / stylus->logical_max_y) * 65535;
-            IOFixed z = ((stylus->coordinates.z.value() * 1.0f) / stylus->logical_max_z) * 65535;
-            IOFixed stylus_pressure = ((stylus->tip_pressure.value() * 1.0f) /stylus->pressure_physical_max) * 65535;
+        if (transducer && transducer->type == kDigitiserTransducerStylus && transducer->in_range) {
+            VoodooI2CDigitiserStylus* stylus = OSDynamicCast(VoodooI2CDigitiserStylus, transducer);
+            if (!stylus || stylus->logical_max_x == 0 || stylus->logical_max_y == 0)
+                continue;
+            IOFixed x = static_cast<IOFixed>((static_cast<SInt64>(stylus->coordinates.x.value()) * 65535LL) / stylus->logical_max_x);
+            IOFixed y = static_cast<IOFixed>((static_cast<SInt64>(stylus->coordinates.y.value()) * 65535LL) / stylus->logical_max_y);
+            IOFixed z = stylus->logical_max_z ? static_cast<IOFixed>((static_cast<SInt64>(stylus->coordinates.z.value()) * 65535LL) / stylus->logical_max_z) : 0;
+            IOFixed stylus_pressure = stylus->pressure_physical_max ? static_cast<IOFixed>((static_cast<SInt64>(stylus->tip_pressure.value()) * 65535LL) / stylus->pressure_physical_max) : 0;
             
             checkRotation(&x, &y);
             
@@ -218,7 +228,8 @@ IOFramebuffer* VoodooI2CTouchscreenHIDEventDriver::getFramebuffer() {
         display = OSDynamicCast(IORegistryEntry, iterator->getNextObject());
         
         if (display) {
-            IORegistryEntry *entry = display->getParentEntry(gIOServicePlane)->getParentEntry(gIOServicePlane);
+            IORegistryEntry *parent = display->getParentEntry(gIOServicePlane);
+            IORegistryEntry *entry = parent ? parent->getParentEntry(gIOServicePlane) : nullptr;
             if (entry)
                 framebuffer = reinterpret_cast<IOFramebuffer*>(entry->metaCast("IOFramebuffer"));
         }
@@ -242,14 +253,17 @@ void VoodooI2CTouchscreenHIDEventDriver::forwardReport(VoodooI2CMultitouchEvent 
 
     if (active_framebuffer) {
         OSNumber* number = OSDynamicCast(OSNumber, active_framebuffer->getProperty(kIOFBTransformKey));
-        current_rotation = number->unsigned8BitValue() / 0x10;
-        multitouch_interface->setProperty(kIOFBTransformKey, current_rotation, 8);
+        if (number) {
+            current_rotation = number->unsigned8BitValue() / 0x10;
+            if (multitouch_interface)
+                multitouch_interface->setProperty(kIOFBTransformKey, current_rotation, 8);
+        }
     }
     
     if (event.contact_count) {
-        // Send multitouch information to the multitouch interface
+        // Send multitouch information to the multitouch interface (when enabled)
 
-        if (event.contact_count >= 2) {
+        if (event.contact_count >= 2 && multitouch_interface) {
             // Immediately cancel any outstanding click
             timer_source->cancelTimeout();
             drag_timer_source->cancelTimeout();
@@ -268,7 +282,7 @@ void VoodooI2CTouchscreenHIDEventDriver::forwardReport(VoodooI2CMultitouchEvent 
         } else {
             // Process single touch data
             if (!checkStylus(timestamp, event)) {
-                if (!checkFingerTouch(timestamp, event))
+                if (!checkFingerTouch(timestamp, event) && multitouch_interface)
                     multitouch_interface->handleInterruptReport(event, timestamp);
             }
         }
@@ -276,8 +290,15 @@ void VoodooI2CTouchscreenHIDEventDriver::forwardReport(VoodooI2CMultitouchEvent 
 }
 
 bool VoodooI2CTouchscreenHIDEventDriver::handleStart(IOService* provider) {
+    // Pure native touchscreen mode: do not publish a ghost second Magic Trackpad 2 simulator
+    // and do not suppress touch input after typing.
+    should_have_interface = false;
+    max_after_typing = 0;
+
     if (!super::handleStart(provider))
         return false;
+
+    max_after_typing = 0;
     
     work_loop = getWorkLoop();
     if (!work_loop) {

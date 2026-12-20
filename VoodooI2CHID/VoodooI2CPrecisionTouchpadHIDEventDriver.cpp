@@ -37,21 +37,37 @@ void VoodooI2CPrecisionTouchpadHIDEventDriver::enterPrecisionTouchpadMode() {
 
     // Use setDataValue as it does not check for duplicate writes
     value = OSData::withBytes(inputMode, sizeof(inputMode));
-    digitiser.input_mode->setDataValue(value);
-    OSSafeReleaseNULL(value);
+    if (value) {
+        digitiser.input_mode->setDataValue(value);
+        OSSafeReleaseNULL(value);
+    }
+
+    // Verify that the device actually entered Precision Touchpad mode (e.g. after S3 wake).
+    if (getElementValue(digitiser.input_mode) != INPUT_MODE_TOUCHPAD) {
+        ready = false;
+        if (ptp_wake_timer && ptp_wake_retries < 10) {
+            ptp_wake_retries++;
+            ptp_wake_timer->setTimeoutMS(50);
+            return;
+        }
+    }
 
     // Some touchpads (e.g. Samsung Galaxy Book3 IMG4100) power up with surface and button
     // reporting off and stay silent in PTP mode until the host turns them on, like Windows and Linux do.
     UInt8 on[] = { 1 };
     if (digitiser.surface_switch) {
         value = OSData::withBytes(on, sizeof(on));
-        digitiser.surface_switch->setDataValue(value);
-        OSSafeReleaseNULL(value);
+        if (value) {
+            digitiser.surface_switch->setDataValue(value);
+            OSSafeReleaseNULL(value);
+        }
     }
     if (digitiser.button_switch) {
         value = OSData::withBytes(on, sizeof(on));
-        digitiser.button_switch->setDataValue(value);
-        OSSafeReleaseNULL(value);
+        if (value) {
+            digitiser.button_switch->setDataValue(value);
+            OSSafeReleaseNULL(value);
+        }
     }
     ready = true;
 }
@@ -67,8 +83,10 @@ bool VoodooI2CPrecisionTouchpadHIDEventDriver::handleStart(IOService* provider) 
     if (!super::handleStart(provider))
         return false;
 
-    if (!digitiser.input_mode)
+    if (!digitiser.input_mode) {
+        super::handleStop(provider);
         return false;
+    }
 
     IOLog("%s::%s Putting device into Precision Touchpad Mode\n", getName(), name);
 
