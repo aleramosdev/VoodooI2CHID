@@ -162,10 +162,14 @@ void VoodooI2CHIDDevice::getInputReport() {
         return;
 
     UInt32 payload_size = static_cast<UInt32>(return_size - 2);
-    IOBufferMemoryDescriptor* buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, payload_size);
+    UInt32 max_payload_size = static_cast<UInt32>(hid_descriptor.wMaxInputLength - 2);
+    UInt32 alloc_size = (payload_size < max_payload_size) ? max_payload_size : payload_size;
+    IOBufferMemoryDescriptor* buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, alloc_size);
     if (!buffer)
         return;
 
+    if (alloc_size > payload_size)
+        bzero(buffer->getBytesNoCopy(), alloc_size);
     buffer->writeBytes(0, report + 2, payload_size);
 
     IOReturn ret = handleReport(buffer, kIOHIDReportTypeInput);
