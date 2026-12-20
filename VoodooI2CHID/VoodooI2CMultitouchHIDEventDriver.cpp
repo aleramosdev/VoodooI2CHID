@@ -158,7 +158,7 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
         // This is equivalent to ceil(1.0f * (first_identifer + 1) / finger_count) - 1
         UInt8 actual_index = (first_identifier + finger_count) / finger_count - 1;
     
-        if (actual_index != digitiser.current_report - 1) {
+        if (actual_index != digitiser.current_report - 1 && actual_index < digitiser.report_count) {
             wrapper = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getObject(actual_index));
             if (!wrapper) {
                 // Fall back to the original wrapper

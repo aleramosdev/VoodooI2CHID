@@ -12,6 +12,16 @@
 OSDefineMetaClassAndStructors(VoodooI2CPrecisionTouchpadHIDEventDriver, VoodooI2CMultitouchHIDEventDriver);
 
 void VoodooI2CPrecisionTouchpadHIDEventDriver::enterPrecisionTouchpadMode() {
+    if (!digitiser.input_mode) {
+        ready = false;
+        if (ptp_wake_timer && ptp_wake_retries < 10) {
+            ptp_wake_retries++;
+            ptp_wake_timer->setTimeoutMS(50);
+        }
+        return;
+    }
+
+    ptp_wake_retries = 0;
     UInt8 inputMode[] = { INPUT_MODE_TOUCHPAD };
     OSData *value;
 
@@ -62,9 +72,36 @@ bool VoodooI2CPrecisionTouchpadHIDEventDriver::handleStart(IOService* provider) 
 
     IOLog("%s::%s Putting device into Precision Touchpad Mode\n", getName(), name);
 
+    if (IOWorkLoop* wl = getWorkLoop()) {
+        ptp_wake_timer = IOTimerEventSource::timerEventSource(
+            this,
+            OSMemberFunctionCast(IOTimerEventSource::Action, this,
+                                 &VoodooI2CPrecisionTouchpadHIDEventDriver::retryEnterPrecisionTouchpadMode));
+        if (ptp_wake_timer && wl->addEventSource(ptp_wake_timer) != kIOReturnSuccess) {
+            OSSafeReleaseNULL(ptp_wake_timer);
+        }
+    }
+
     enterPrecisionTouchpadMode();
 
     return true;
+}
+
+void VoodooI2CPrecisionTouchpadHIDEventDriver::handleStop(IOService* provider) {
+    if (ptp_wake_timer) {
+        ptp_wake_timer->cancelTimeout();
+        if (IOWorkLoop* wl = getWorkLoop()) {
+            wl->removeEventSource(ptp_wake_timer);
+        }
+        OSSafeReleaseNULL(ptp_wake_timer);
+    }
+    super::handleStop(provider);
+}
+
+void VoodooI2CPrecisionTouchpadHIDEventDriver::retryEnterPrecisionTouchpadMode() {
+    if (awake && !ready) {
+        enterPrecisionTouchpadMode();
+    }
 }
 
 IOReturn VoodooI2CPrecisionTouchpadHIDEventDriver::parseElements(UInt32) {
@@ -75,14 +112,19 @@ IOReturn VoodooI2CPrecisionTouchpadHIDEventDriver::setPowerState(unsigned long w
     if (whatDevice != this)
         return kIOReturnInvalid;
     if (!whichState) {
-        if (awake)
+        if (awake) {
             awake = false;
+            ready = false;
+            if (ptp_wake_timer) {
+                ptp_wake_timer->cancelTimeout();
+            }
+        }
     } else {
         if (!awake) {
+            awake = true;
+            ptp_wake_retries = 0;
             IOSleep(10);
             enterPrecisionTouchpadMode();
-
-            awake = true;
         }
     }
     return kIOPMAckImplied;
